@@ -1,0 +1,23 @@
+# Rust build artifacts (can be 1+ GB — never commit)
+target/
+**/*.rs.bk
+
+# IDE & editor
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Env files (may contain secrets)
+.env
+.env.local
+.env.*.local
+
+# Logs
+*.log
+
+# Personal study materials — not part of the submission
+VIDEO_GUIDE.md
+INTERVIEW_PREP.md

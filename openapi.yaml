@@ -1,0 +1,531 @@
+openapi: "3.0.3"
+info:
+  title: Invoice & Payment Service
+  version: "1.0.0"
+  description: >
+    Minimal billing backend. Businesses create invoices for customers,
+    customers pay invoices, webhooks notify on state changes.
+
+servers:
+  - url: http://localhost:3000
+
+security:
+  - bearerAuth: []
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              example: not_found
+            message:
+              type: string
+              example: Resource not found
+
+    Business:
+      type: object
+      properties:
+        business_id:
+          type: string
+          format: uuid
+        api_key:
+          type: string
+          description: Shown once — store it securely
+          example: "dk_4xK2mN8pQrT..."
+
+    Customer:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        business_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        email:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    LineItemInput:
+      type: object
+      required: [description, quantity, unit_amount_cents]
+      properties:
+        description:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        unit_amount_cents:
+          type: integer
+          minimum: 1
+          description: Integer cents. No floats.
+
+    LineItem:
+      allOf:
+        - $ref: '#/components/schemas/LineItemInput'
+        - type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            invoice_id:
+              type: string
+              format: uuid
+            amount_cents:
+              type: integer
+              description: quantity * unit_amount_cents, server-computed
+
+    Invoice:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        business_id:
+          type: string
+          format: uuid
+        customer_id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [open, paying, paid, void, uncollectible]
+        total_cents:
+          type: integer
+          description: Server-computed sum of all line items
+        due_date:
+          type: string
+          format: date
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    InvoiceDetail:
+      type: object
+      properties:
+        invoice:
+          $ref: '#/components/schemas/Invoice'
+        line_items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LineItem'
+
+    PaymentAttempt:
+      type: object
+      properties:
+        attempt_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [processing, succeeded, failed, timed_out]
+        psp_reference:
+          type: string
+          nullable: true
+        failure_code:
+          type: string
+          nullable: true
+        message:
+          type: string
+
+    WebhookEndpoint:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        url:
+          type: string
+        signing_secret:
+          type: string
+          description: Only returned at creation
+        created_at:
+          type: string
+          format: date-time
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: ok
+
+  /businesses:
+    post:
+      summary: Create a business and its first API key
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Business'
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /customers:
+    post:
+      summary: Create a customer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email]
+              properties:
+                name:
+                  type: string
+                email:
+                  type: string
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "409":
+          description: Email already exists for this business
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+    get:
+      summary: List customers
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Customer'
+
+  /customers/{id}:
+    get:
+      summary: Get a customer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /invoices:
+    post:
+      summary: Create an invoice with line items
+      description: >
+        The server computes total_cents from line items. Do not supply a total.
+        Invoice is created in 'open' state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer_id, due_date, line_items]
+              properties:
+                customer_id:
+                  type: string
+                  format: uuid
+                due_date:
+                  type: string
+                  format: date
+                line_items:
+                  type: array
+                  minItems: 1
+                  items:
+                    $ref: '#/components/schemas/LineItemInput'
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceDetail'
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "404":
+          description: Customer not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+    get:
+      summary: List invoices
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [open, paying, paid, void, uncollectible]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Invoice'
+
+  /invoices/{id}:
+    get:
+      summary: Get an invoice with its line items
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceDetail'
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /invoices/{id}/pay:
+    post:
+      summary: Attempt payment on an invoice
+      description: >
+        Records a payment attempt and calls the PSP. Requires Idempotency-Key header.
+        Retrying with the same key returns the same response without a second PSP call.
+        Concurrent requests with different keys: exactly one succeeds via atomic state transition.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [card_token]
+              properties:
+                card_token:
+                  type: string
+                  example: tok_success
+      responses:
+        "200":
+          description: Payment processed (succeeded or failed — check status field)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentAttempt'
+        "400":
+          description: Missing Idempotency-Key or invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "404":
+          description: Invoice not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "409":
+          description: Invalid state transition (e.g., invoice already paid)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "422":
+          description: Idempotency key reused with different parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "504":
+          description: PSP timed out. Invoice is back in 'open' state — retry is safe with a new key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /invoices/{id}/void:
+    post:
+      summary: Void an invoice (only open invoices can be voided)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Invoice voided
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+        "409":
+          description: Invalid state transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /invoices/{id}/uncollectible:
+    post:
+      summary: Mark an invoice as uncollectible (bad debt write-off)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Invoice marked uncollectible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+        "409":
+          description: Invalid state transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /webhook-endpoints:
+    post:
+      summary: Register a webhook endpoint
+      description: >
+        The signing_secret is returned only at creation.
+        Use it to verify the X-Dodo-Signature header on incoming webhooks:
+        HMAC-SHA256 of "<timestamp>.<body>", header format: t=<ts>,v1=<hex_sig>
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url:
+                  type: string
+                  example: https://example.com/webhooks
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpoint'
+
+    get:
+      summary: List webhook endpoints
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WebhookEndpoint'
+
+  /webhook-endpoints/{id}:
+    delete:
+      summary: Deactivate a webhook endpoint
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Deactivated
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
